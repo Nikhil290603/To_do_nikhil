@@ -365,13 +365,8 @@ function renderEditor() {
 
     <div class="field">
       <span class="label">Subtasks</span>
-      <div class="subtasks">
-        ${d.subtasks.map((s, i) => `
-          <div class="sub${s.done ? ' done' : ''}">
-            <button class="check small${s.done ? ' on' : ''}" data-sub-toggle="${i}" aria-label="Toggle subtask">${ICON.check}</button>
-            <input type="text" value="${esc(s.title)}" data-sub-edit="${i}" aria-label="Subtask">
-            <button class="x" data-sub-del="${i}" aria-label="Remove subtask">${ICON.x}</button>
-          </div>`).join('')}
+      <div class="subtasks" id="subList">
+        ${d.subtasks.map(subRowHtml).join('')}
         <div class="sub-new">
           ${ICON.plus}
           <input type="text" id="fSubNew" placeholder="Add a subtask" enterkeyhint="enter">
@@ -397,20 +392,50 @@ function renderEditor() {
   autosize($('#fNotes'));
 }
 
+function subRowHtml(s) {
+  return `
+    <div class="sub${s.done ? ' done' : ''}" data-sub="${esc(s.id)}">
+      <button class="check small${s.done ? ' on' : ''}" data-sub-toggle="${esc(s.id)}" aria-label="Toggle subtask">${ICON.check}</button>
+      <input type="text" value="${esc(s.title)}" data-sub-edit="${esc(s.id)}" aria-label="Subtask">
+      <button class="x" data-sub-del="${esc(s.id)}" aria-label="Remove subtask">${ICON.x}</button>
+    </div>`;
+}
+
+// Resize a textarea to its content without collapsing it first
+// (collapsing makes the sheet jump on iPhone).
 function autosize(el) {
   if (!el) return;
-  el.style.height = 'auto';
-  el.style.height = `${el.scrollHeight + 2}px`;
+  const sheet = $('#sheet');
+  const keep = sheet.scrollTop;
+  const min = el.classList.contains('title-input') ? 0 : 96;
+  if (el.scrollHeight > el.clientHeight) {
+    el.style.height = `${el.scrollHeight + 2}px`;
+  } else if (el.value.length < (el._lastLen || 0)) {
+    el.style.height = `${min}px`;
+    el.style.height = `${Math.max(min, el.scrollHeight + 2)}px`;
+  }
+  el._lastLen = el.value.length;
+  sheet.scrollTop = keep;
+}
+
+// Small in-place updates, so a focused field (and the iPhone keyboard) stays put
+function setPressed(attr, value) {
+  document.querySelectorAll(`#sheet [${attr}]`).forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.getAttribute(attr) === value));
+  });
 }
 
 function addSubtaskFromInput() {
   const input = $('#fSubNew');
   const title = input.value.trim();
   if (!title) return;
-  draft.subtasks.push({ id: uid(), title, done: false });
-  renderEditor();
-  $('#fSubNew').focus();
+  const s = { id: uid(), title, done: false };
+  draft.subtasks.push(s);
+  input.closest('.sub-new').insertAdjacentHTML('beforebegin', subRowHtml(s));
+  input.value = '';
 }
+
+const subById = (id) => draft.subtasks.find((s) => s.id === id);
 
 function commitDraft() {
   if (!draft || !draft.title.trim()) return false;
@@ -517,17 +542,51 @@ function importData(file) {
 
 /* ---------- Sheet plumbing ---------- */
 
+// iPhone Safari ignores overflow:hidden on <body>, so pin the page in place
+// while a sheet is open; otherwise it scrolls behind the keyboard and jumps.
+let lockedScrollY = 0;
+function lockPage() {
+  if (document.body.classList.contains('locked')) return;
+  lockedScrollY = window.scrollY;
+  document.body.style.top = `-${lockedScrollY}px`;
+  document.body.classList.add('locked');
+}
+function unlockPage() {
+  if (!document.body.classList.contains('locked')) return;
+  document.body.classList.remove('locked');
+  document.body.style.top = '';
+  window.scrollTo(0, lockedScrollY);
+}
+
+// Keep the sheet sitting right above the iPhone keyboard.
+function fitSheetToKeyboard() {
+  const vv = window.visualViewport;
+  const sheet = $('#sheet');
+  if (!vv || sheet.hidden) return;
+  const covered = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  sheet.style.setProperty('--kb', `${Math.round(covered)}px`);
+  sheet.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', fitSheetToKeyboard);
+  window.visualViewport.addEventListener('scroll', fitSheetToKeyboard);
+}
+
 function showSheet() {
+  lockPage();
   $('#backdrop').hidden = false;
   $('#sheet').hidden = false;
   $('#sheet').scrollTop = 0;
-  document.body.style.overflow = 'hidden';
+  fitSheetToKeyboard();
 }
 
 function closeSheet() {
+  document.activeElement?.blur?.();
   $('#backdrop').hidden = true;
   $('#sheet').hidden = true;
-  document.body.style.overflow = '';
+  $('#sheet').style.removeProperty('--kb');
+  $('#sheet').style.removeProperty('--vvh');
+  unlockPage();
   draft = null;
   sheetMode = null;
 }
@@ -621,15 +680,17 @@ $('#sheet').addEventListener('click', (e) => {
   }
 
   if (!draft) return;
-  if (el.dataset.setCat) { draft.cat = el.dataset.setCat; renderEditor(); }
-  else if (el.dataset.setPri) { draft.priority = el.dataset.setPri; renderEditor(); }
-  else if (el.dataset.subToggle !== undefined) {
-    const s = draft.subtasks[Number(el.dataset.subToggle)];
+  if (el.dataset.setCat) { draft.cat = el.dataset.setCat; setPressed('data-set-cat', draft.cat); }
+  else if (el.dataset.setPri) { draft.priority = el.dataset.setPri; setPressed('data-set-pri', draft.priority); }
+  else if (el.dataset.subToggle) {
+    const s = subById(el.dataset.subToggle);
+    if (!s) return;
     s.done = !s.done;
-    renderEditor();
-  } else if (el.dataset.subDel !== undefined) {
-    draft.subtasks.splice(Number(el.dataset.subDel), 1);
-    renderEditor();
+    el.classList.toggle('on', s.done);
+    el.closest('.sub').classList.toggle('done', s.done);
+  } else if (el.dataset.subDel) {
+    draft.subtasks = draft.subtasks.filter((s) => s.id !== el.dataset.subDel);
+    el.closest('.sub').remove();
   } else if (a === 'toggle-done') {
     draft.done = !draft.done;
     commitDraft(); closeSheet(); render();
@@ -654,8 +715,9 @@ $('#sheet').addEventListener('input', (e) => {
   } else if (el.id === 'fNotes') {
     draft.notes = el.value;
     autosize(el);
-  } else if (el.dataset.subEdit !== undefined) {
-    draft.subtasks[Number(el.dataset.subEdit)].title = el.value;
+  } else if (el.dataset.subEdit) {
+    const s = subById(el.dataset.subEdit);
+    if (s) s.title = el.value;
   }
 });
 
@@ -690,5 +752,14 @@ render();
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // When a new version of the app is published, reload once to show it
+  // (only if no form is open, so nothing being typed is lost).
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded || !$('#sheet').hidden) return;
+    reloaded = true;
+    location.reload();
+  });
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }

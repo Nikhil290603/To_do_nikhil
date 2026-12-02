@@ -1,6 +1,6 @@
-// Offline support: serve the app from cache, refresh it in the background.
-// Bump VERSION whenever app files change.
-const VERSION = 'targets-v1';
+// Offline support: always try the network first (so updates show up at once),
+// fall back to the cached copy when offline. Bump VERSION when app files change.
+const VERSION = 'targets-v2';
 const FILES = [
   './',
   './index.html',
@@ -30,14 +30,14 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     caches.open(VERSION).then(async (cache) => {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (res && res.ok) cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => cached);
-      return cached || network;
+      try {
+        const res = await fetch(req, { cache: 'no-cache' });
+        if (res && res.ok) cache.put(req, res.clone());
+        return res;
+      } catch (e) {
+        const cached = await cache.match(req, { ignoreSearch: true });
+        return cached || Response.error();
+      }
     })
   );
 });
